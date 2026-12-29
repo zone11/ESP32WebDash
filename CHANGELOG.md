@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- About: a long library name no longer squeezes the version and licence column, which broke them one character
+  per line. Names wrap between words; version and licence stay on one line.
+
 ## 0.2.0
 
 - Security fix: with login on, firmware and filesystem uploads (`/api/ota/firmware`, `/api/ota/fs`) are refused

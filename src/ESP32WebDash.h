@@ -23,7 +23,7 @@
 #include <vector>
 
 // Library version, same as library.json (shown on the System page).
-#define ESP32WEBDASH_VERSION "0.2.0"
+#define ESP32WEBDASH_VERSION "0.2.1"
 
 // Build with -DWEBDASH_IPV6=1 to add the `ipv6` setting (off by default at runtime too).
 #ifndef WEBDASH_IPV6

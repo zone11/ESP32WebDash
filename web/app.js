@@ -524,7 +524,7 @@ function pageLog(view) {
 // ---------- about ----------
 // Only http(s) links; the firmware refuses others too.
 const link = (text, url) => url && /^https?:\/\//i.test(url) ? el('a', { href: url, target: '_blank', rel: 'noreferrer' }, text) : text;
-const kvList = rows => el('dl', { class: 'kv' }, rows.flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v ?? '–')]));
+const kvList = (rows, cls = '') => el('dl', { class: ('kv ' + cls).trim() }, rows.flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v ?? '–')]));
 const card = (title, body) => el('section', { class: 'card' }, el('header', null, el('h2', null, title)), body);
 
 function pageAbout(view) {
@@ -536,7 +536,7 @@ function pageAbout(view) {
   view.append(card('Project', kvList(project)));
   const libs = a.libraries || [], credits = a.attributions || [];
   if (libs.length) view.append(card('Libraries',
-    kvList(libs.map(l => [link(l.name, l.url), [l.version, l.license].filter(Boolean).join(' · ')]))));
+    kvList(libs.map(l => [link(l.name, l.url), [l.version, l.license].filter(Boolean).join(' · ')]), 'libs')));
   if (credits.length) view.append(card('Data and attributions',
     el('div', { class: 'lines' }, credits.map(c => el('div', null, link(c.text, c.url))))));
 }

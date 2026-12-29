@@ -129,6 +129,10 @@ main>.wide{grid-column:1/-1}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:12.5px}
 .kv dt{color:var(--dim)}
 .kv dd{text-align:right;overflow-wrap:anywhere}
+/* libraries: long names wrap at words, version and licence stay on one line */
+.kv.libs{grid-template-columns:minmax(0,1fr) auto}
+.kv.libs dt{overflow-wrap:break-word}
+.kv.libs dd{white-space:nowrap}
 .lines{display:grid;gap:6px;font-size:12.5px}
 
 /* actions */
