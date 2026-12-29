@@ -5,6 +5,8 @@
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#include <esp_sntp.h>
+#include <time.h>
 #if WEBDASH_IPV6
 #include <esp_netif.h>
 #endif
@@ -122,7 +124,7 @@ void ESP32WebDash::wifiTick() {
   uint32_t now = millis();
   bool up = WiFi.status() == WL_CONNECTED;
   if (up) {
-    if (!staUpAt_) staUpAt_ = now;
+    if (!staUpAt_) { staUpAt_ = now; startTime(); }  // first tick after a (re)connect
     staLostAt_ = 0;
 #if WEBDASH_IPV6
     if (dns4_ && ipv6_->asBool()) keepDns4First();
@@ -153,6 +155,87 @@ bool ESP32WebDash::captiveRedirect(AsyncWebServerRequest* req) {
   if (host == ip || host.startsWith(ip + ":") || host.equalsIgnoreCase(hostname() + ".local")) return false;
   req->redirect("http://" + ip + "/");
   return true;
+}
+
+// ---------------------------------------------------------------- time
+
+ESP32WebDash& ESP32WebDash::enableTime(const char* server, const char* tz) {
+  timeOn_ = true; defNtp_ = server ? server : ""; defTz_ = tz ? tz : "UTC0";
+  return *this;
+}
+
+// POSIX TZ rules (value) for the time zone dropdown, from the IANA tz database (2025).
+static const char* const TIME_ZONES[][2] = {
+  {"UTC0", "UTC"},
+  {"GMT0BST,M3.5.0/1,M10.5.0", "London, Dublin (GMT/BST)"},
+  {"WET0WEST,M3.5.0/1,M10.5.0", "Lisbon, Canary Islands (WET/WEST)"},
+  {"CET-1CEST,M3.5.0,M10.5.0/3", "Zurich, Berlin, Paris, Rome (CET/CEST)"},
+  {"EET-2EEST,M3.5.0/3,M10.5.0/4", "Athens, Helsinki, Kyiv (EET/EEST)"},
+  {"WAT-1", "Lagos (WAT)"},
+  {"SAST-2", "Johannesburg (SAST)"},
+  {"<+03>-3", "Istanbul (UTC+3)"},
+  {"MSK-3", "Moscow (MSK)"},
+  {"<+04>-4", "Dubai (UTC+4)"},
+  {"IST-5:30", "India (IST)"},
+  {"<+07>-7", "Bangkok, Jakarta (UTC+7)"},
+  {"CST-8", "China (CST)"},
+  {"<+08>-8", "Singapore (UTC+8)"},
+  {"AWST-8", "Perth (AWST)"},
+  {"JST-9", "Tokyo (JST)"},
+  {"ACST-9:30ACDT,M10.1.0,M4.1.0/3", "Adelaide (ACST/ACDT)"},
+  {"AEST-10", "Brisbane (AEST)"},
+  {"AEST-10AEDT,M10.1.0,M4.1.0/3", "Sydney, Melbourne (AEST/AEDT)"},
+  {"NZST-12NZDT,M9.5.0,M4.1.0/3", "Auckland (NZST/NZDT)"},
+  {"HST10", "Honolulu (HST)"},
+  {"AKST9AKDT,M3.2.0,M11.1.0", "Anchorage (AKST/AKDT)"},
+  {"PST8PDT,M3.2.0,M11.1.0", "US Pacific (PST/PDT)"},
+  {"MST7", "Phoenix (MST)"},
+  {"MST7MDT,M3.2.0,M11.1.0", "US Mountain (MST/MDT)"},
+  {"CST6", "Mexico City (CST)"},
+  {"CST6CDT,M3.2.0,M11.1.0", "US Central (CST/CDT)"},
+  {"EST5EDT,M3.2.0,M11.1.0", "US Eastern (EST/EDT)"},
+  {"AST4ADT,M3.2.0,M11.1.0", "Halifax (AST/ADT)"},
+  {"<-03>3", "São Paulo, Buenos Aires (UTC-3)"},
+};
+
+void ESP32WebDash::addTimeSettings() {
+  std::vector<std::pair<String, String>> zones;
+  bool known = false;
+  for (auto& z : TIME_ZONES) { zones.emplace_back(z[0], z[1]); known |= defTz_ == z[0]; }
+  if (!known) zones.emplace_back(defTz_, defTz_);  // the app's own default rule
+  group("Time", "Clock synchronisation over the internet.");
+  ntpServer_ = &addText("ntp_server", "NTP server", defNtp_.c_str()).maxLength(64);
+  tz_ = &addSelect("timezone", "Time zone", defTz_.c_str(), zones).help("Daylight saving time switches automatically.");
+  ntpServer_->onChange([this](Setting&) { startTime(); });
+  tz_->onChange([this](Setting&) { startTime(); });
+  timeSync_ = &addLabel("time_sync", "Last time sync").icon("clock").group("Time");
+  timeSync_->set("not synced");
+}
+
+static Value* syncValue = nullptr;  // SNTP's callback has no context argument
+
+static void onTimeSync(struct timeval*) {
+  if (!syncValue) return;
+  time_t t = time(nullptr);
+  struct tm lt;
+  char buf[32];
+  localtime_r(&t, &lt);
+  strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &lt);
+  syncValue->set(buf);
+}
+
+// Non-blocking: SNTP runs in the lwIP task. Called after each connect and when a time setting changes.
+void ESP32WebDash::startTime() {
+  if (!timeOn_ || WiFi.status() != WL_CONNECTED) return;
+  Lock l(*this);
+  String host = ntpServer_->asString(), tz = tz_->asString();
+  if (host.isEmpty()) return;
+  // shortcut: the old string leaks when the server setting changes (rare, <= 65 bytes); SNTP may still read it.
+  if (!ntpHost_ || host != ntpHost_) ntpHost_ = strdup(host.c_str());
+  syncValue = timeSync_;
+  sntp_set_time_sync_notification_cb(onTimeSync);
+  configTzTime(tz.length() ? tz.c_str() : "UTC0", ntpHost_);
+  log('I', "time: SNTP %s, TZ %s", ntpHost_, tz.c_str());
 }
 
 void ESP32WebDash::updateAuth() {

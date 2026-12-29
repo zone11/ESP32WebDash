@@ -27,7 +27,7 @@ board = esp32-s3-devkitc-1
 board_build.filesystem = littlefs
 board_build.partitions = partitions.csv        ; copy one from partitions/ (see below)
 lib_deps =
-    https://github.com/zone11/ESP32WebDash.git#v0.1.8
+    https://github.com/zone11/ESP32WebDash.git#v0.2.0
 ```
 
 **2. Partition table.** OTA needs two app slots plus a data partition for the UI. Copy the matching file from
@@ -171,8 +171,47 @@ cfg.pushIntervalMs = 1000;   // value updates to the browser
 cfg.apFallbackMs = 20000;    // open the setup hotspot after this long without WiFi
 cfg.logLines = 200;          // log history for the web console
 cfg.workerStack = 6144;      // stack of the worker task (onChange, actions)
-ui.config(cfg);              // before begin()
+cfg.settingsNamespace = "webdash";  // NVS namespace of the settings, 1..15 characters
+cfg.exportSecrets = true;    // false: passwords are masked in the settings export
+ui.config(cfg);              // before adding settings
 ```
+
+`settingsNamespace` lets two apps on one board, or an app that wants its own space, keep separate settings.
+A reset clears only this namespace. An invalid name logs an error and falls back to `webdash`.
+**Changing the name on a deployed device makes its saved settings invisible** (WiFi included): they stay in flash
+under the old name and come back when you switch back.
+
+With `exportSecrets = false` the export shows `********` for every password that is set. Importing that file
+keeps the passwords already on the device; on a new device they have to be entered again.
+
+### About page
+
+The UI has an **About** page with the device name, firmware version and the libraries WebDash uses (with their
+compiled versions and licenses). Add your own entries before `begin()`:
+
+```cpp
+ui.author("Jane Doe", "https://example.com");               // link optional
+ui.project("https://github.com/me/flightmatrix", "MIT");     // license optional
+ui.addLibrary("Adafruit GFX", "1.12.1", "BSD-2-Clause", "https://github.com/adafruit/Adafruit-GFX-Library");
+ui.addAttribution("adsb.fi", "https://adsb.fi");
+ui.addAttribution("ADSB.lol (ODbL 1.0)", "https://adsb.lol");
+```
+
+Links must start with `http://` or `https://`; other links are dropped (the text stays) and logged as an error.
+Sections without entries are hidden.
+
+### Time (NTP)
+
+```cpp
+ui.enableTime("pool.ntp.org", "CET-1CEST,M3.5.0,M10.5.0/3");  // defaults; both are settings, before begin()
+```
+
+Adds a **Time** settings group (NTP server, time zone dropdown) and a "Last time sync" value. The dropdown
+covers about 30 common zones with their daylight saving rules; the second argument is the default as a POSIX TZ
+rule, and a rule that isn't in the list is added to it.
+SNTP starts in the background after every WiFi connect and reconnect, and again when a time setting changes;
+`time()` / `localtime()` then give the local time. Without `enableTime()` WebDash does not touch the clock. Don't
+also call `configTime()` / `configTzTime()` yourself when it is on.
 
 IPv6 is a build option, off by default. With it, the Network group gets an `ipv6` switch (off until turned on):
 
@@ -184,15 +223,15 @@ build_flags = -DWEBDASH_IPV6=1
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/schema` | UI description (values, actions, settings groups) |
+| GET | `/api/schema` | UI description (values, actions, settings groups, `about`) |
 | GET / PATCH | `/api/settings` | current values / change several (all-or-nothing, 400 with message on error) |
-| GET | `/api/settings/export` | all settings incl. passwords |
+| GET | `/api/settings/export` | all settings incl. passwords (masked with `exportSecrets = false`) |
 | POST | `/api/settings/import` | `{"settings":{...}}`; unknown or invalid keys are skipped and reported |
 | POST | `/api/settings/reset` | defaults (WiFi included) |
 | POST | `/api/action/{id}` | queue an action (202) |
-| GET | `/api/system` | firmware, WebDash version (`webdash`), chip, network, memory (`heap` and `psram` free, `psramTotal`, 0 without PSRAM), filesystem |
+| GET | `/api/system` | firmware, WebDash version (`webdash`), chip, network, memory (`heap` and `psram` free, `psramTotal`, 0 without PSRAM), filesystem, `exportSecrets` |
 | POST | `/api/system/restart` | |
-| POST | `/api/ota/firmware`, `/api/ota/fs` | multipart upload of `firmware.bin` / `littlefs.bin` |
+| POST | `/api/ota/firmware`, `/api/ota/fs` | multipart upload of `firmware.bin` / `littlefs.bin`; one at a time (409 while another runs) |
 | WS | `/ws` | `{"values":{...}}`, `{"log":[...]}`, `{"settings":{...}}`, `{"toast":"..."}` |
 
 Rolling one configuration out to many devices:
@@ -224,7 +263,9 @@ The main tokens (defined in `web/core.css`, dark values on `:root`, light ones o
 ## Security notes
 
 The login uses HTTP Basic auth over plain HTTP: it keeps casual users out of a trusted network, nothing more.
-The setup hotspot is open unless a hotspot password is set. Settings exports contain passwords in plain text.
+With login on, OTA uploads are refused before anything is written.
+The setup hotspot is open unless a hotspot password is set. Settings exports contain passwords in plain text
+unless `exportSecrets` is `false`.
 IPv6 needs the build flag `-DWEBDASH_IPV6=1` and is off by default even then: with it on, the device gets a
 global address (SLAAC) and is reachable from outside the local network unless the router's firewall blocks
 incoming connections. The setup hotspot stays IPv4-only. The DNS server from DHCP stays the primary resolver;

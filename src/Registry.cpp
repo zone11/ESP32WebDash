@@ -1,12 +1,21 @@
 // Settings / values / actions registry, NVS persistence, validation.
 #include "ESP32WebDash.h"
 
+#include <AsyncTCP.h>
+#include <ESPAsyncWebServer.h>
 #include <Preferences.h>
 #include <math.h>
 
+// Older releases of the dependencies may lack the version macros.
+#ifndef ASYNCWEBSERVER_VERSION
+#define ASYNCWEBSERVER_VERSION "?"
+#endif
+#ifndef ASYNCTCP_VERSION
+#define ASYNCTCP_VERSION "?"
+#endif
+
 namespace webdash {
 
-static const char* NVS_NS = "webdash";
 
 static bool isNumeric(SettingType t) {
   return t == SettingType::Bool || t == SettingType::Int || t == SettingType::Float || t == SettingType::Slider;
@@ -102,6 +111,23 @@ void Value::toJson(JsonObject obj) const {
 
 // ---------------------------------------------------------------- registration
 
+ESP32WebDash& ESP32WebDash::config(const Config& c) {
+  cfg_ = c;
+  const char* ns = c.settingsNamespace;
+  size_t n = ns ? strlen(ns) : 0;
+  if (n < 1 || n > 15) {
+    log('E', "settingsNamespace '%s' must be 1..15 characters, using 'webdash'", ns ? ns : "");
+    ns = "webdash";
+  }
+  cfg_.settingsNamespace = nullptr;  // use ns_, the caller's string may not live on
+  if (ns_ != ns) {
+    ns_ = ns;
+    nsReady_ = false;
+    for (auto& s : settings_) load(*s);
+  }
+  return *this;
+}
+
 ESP32WebDash& ESP32WebDash::group(const char* title, const char* help) {
   groups_.push_back({title, help ? help : "", "", ""});
   return *this;
@@ -111,6 +137,30 @@ ESP32WebDash& ESP32WebDash::showWhen(const char* settingId, const char* value) {
   if (groups_.empty()) group("Settings");
   groups_.back().whenId = settingId;
   groups_.back().whenValue = value;
+  return *this;
+}
+
+// ---------------------------------------------------------------- about
+
+String ESP32WebDash::checkUrl(const char* url) {
+  if (!url || !*url) return String();
+  if (strncasecmp(url, "http://", 7) == 0 || strncasecmp(url, "https://", 8) == 0) return url;
+  log('E', "about: refused link '%s' (only http:// and https://)", url);
+  return String();
+}
+
+ESP32WebDash& ESP32WebDash::author(const char* name, const char* url) {
+  authorName_ = name ? name : ""; authorUrl_ = checkUrl(url); return *this;
+}
+ESP32WebDash& ESP32WebDash::project(const char* url, const char* license) {
+  projectUrl_ = checkUrl(url); projectLicense_ = license ? license : ""; return *this;
+}
+ESP32WebDash& ESP32WebDash::addLibrary(const char* name, const char* version, const char* license, const char* url) {
+  libraries_.push_back({name ? name : "", version ? version : "", license ? license : "", checkUrl(url)});
+  return *this;
+}
+ESP32WebDash& ESP32WebDash::addAttribution(const char* text, const char* url) {
+  credits_.push_back({text ? text : "", checkUrl(url)});
   return *this;
 }
 
@@ -197,13 +247,12 @@ Value* ESP32WebDash::value(const char* id) {
 // ---------------------------------------------------------------- persistence
 
 void ESP32WebDash::load(Setting& s) {
-  static bool nsReady = false;
   Preferences p;
-  if (!nsReady) {  // read-only open fails (and logs) until the namespace exists
-    if (p.begin(NVS_NS, false)) p.end();
-    nsReady = true;
+  if (!nsReady_) {  // read-only open fails (and logs) until the namespace exists
+    if (p.begin(ns_.c_str(), false)) p.end();
+    nsReady_ = true;
   }
-  bool has = p.begin(NVS_NS, true) && p.isKey(s.id());
+  bool has = p.begin(ns_.c_str(), true) && p.isKey(s.id());
   Lock l(*this);
   if (isNumeric(s.type_)) {
     s.num_ = has ? p.getDouble(s.id(), s.defNum_) : s.defNum_;
@@ -217,7 +266,7 @@ void ESP32WebDash::persist(Setting& s) {
   double num; String str;
   { Lock l(*this); num = s.num_; str = s.str_; }
   Preferences p;
-  if (!p.begin(NVS_NS, false)) { log_e("NVS open failed"); return; }
+  if (!p.begin(ns_.c_str(), false)) { log_e("NVS open failed"); return; }
   bool ok = isNumeric(s.type_) ? p.putDouble(s.id(), num) == sizeof(double) : p.putString(s.id(), str) == str.length() || str.isEmpty();
   p.end();
   if (!ok) log_e("NVS write failed for '%s'", s.id());
@@ -225,7 +274,7 @@ void ESP32WebDash::persist(Setting& s) {
 
 void ESP32WebDash::resetSettings() {
   Preferences p;
-  if (p.begin(NVS_NS, false)) { p.clear(); p.end(); }
+  if (p.begin(ns_.c_str(), false)) { p.clear(); p.end(); }
   std::vector<Setting*> touched;
   {
     Lock l(*this);
@@ -332,6 +381,30 @@ void ESP32WebDash::schemaJson(JsonDocument& doc) const {
   doc["device"]["name"] = name_;
   doc["device"]["firmware"] = firmware_;
   if (logo_.length()) doc["device"]["logo"] = logo_;
+
+  JsonObject about = doc["about"].to<JsonObject>();
+  if (authorName_.length()) about["author"] = authorName_;
+  if (authorUrl_.length()) about["authorUrl"] = authorUrl_;
+  if (projectUrl_.length()) about["url"] = projectUrl_;
+  if (projectLicense_.length()) about["license"] = projectLicense_;
+  JsonArray libs = about["libraries"].to<JsonArray>();
+  auto lib = [&](const char* name, const char* version, const char* license, const char* url) {
+    JsonObject o = libs.add<JsonObject>();
+    o["name"] = name; o["version"] = version; o["license"] = license;
+    if (url && *url) o["url"] = url;
+  };
+  // Versions as compiled; licenses from each library's library.json / LICENSE.
+  lib("ESP32WebDash", ESP32WEBDASH_VERSION, "MIT", "https://github.com/zone11/ESP32WebDash");
+  lib("ESPAsyncWebServer", ASYNCWEBSERVER_VERSION, "LGPL-3.0", "https://github.com/ESP32Async/ESPAsyncWebServer");
+  lib("AsyncTCP", ASYNCTCP_VERSION, "LGPL-3.0", "https://github.com/ESP32Async/AsyncTCP");
+  lib("ArduinoJson", ARDUINOJSON_VERSION, "MIT", "https://arduinojson.org");
+  for (auto& l : libraries_) lib(l.name.c_str(), l.version.c_str(), l.license.c_str(), l.url.c_str());
+  JsonArray credits = about["attributions"].to<JsonArray>();
+  for (auto& c : credits_) {
+    JsonObject o = credits.add<JsonObject>();
+    o["text"] = c.text;
+    if (c.url.length()) o["url"] = c.url;
+  }
 
   JsonArray vals = doc["values"].to<JsonArray>();
   for (auto& v : values_) {

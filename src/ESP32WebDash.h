@@ -22,8 +22,8 @@
 #include <memory>
 #include <vector>
 
-// Library version, same as library.json (shown in the UI status box).
-#define ESP32WEBDASH_VERSION "0.1.9"
+// Library version, same as library.json (shown on the System page).
+#define ESP32WEBDASH_VERSION "0.2.0"
 
 // Build with -DWEBDASH_IPV6=1 to add the `ipv6` setting (off by default at runtime too).
 #ifndef WEBDASH_IPV6
@@ -183,6 +183,10 @@ struct Config {
   uint32_t pushIntervalMs = 1000;  // live value updates to browsers
   uint32_t workerStack = 6144;     // stack for onChange callbacks and actions
   UBaseType_t taskPriority = 1;
+  // NVS namespace for the settings (1..15 characters). Changing it on a deployed device hides its saved settings.
+  const char* settingsNamespace = "webdash";
+  // false: the settings export masks passwords (import then keeps the device's own passwords).
+  bool exportSecrets = true;
 };
 
 class ESP32WebDash {
@@ -195,7 +199,14 @@ class ESP32WebDash {
   ESP32WebDash& logo(const char* path) { logo_ = path; return *this; }
   // First-boot WiFi credentials; afterwards the values stored in NVS are used.
   ESP32WebDash& wifiDefaults(const char* ssid, const char* pass) { defSsid_ = ssid; defPass_ = pass; return *this; }
-  ESP32WebDash& config(const Config& c) { cfg_ = c; return *this; }
+  // Call before adding settings; settings added earlier are reloaded from the new namespace.
+  ESP32WebDash& config(const Config& c);
+
+  // About page. URLs must start with http:// or https:// (others are dropped with a log error).
+  ESP32WebDash& author(const char* name, const char* url = nullptr);
+  ESP32WebDash& project(const char* url, const char* license = nullptr);
+  ESP32WebDash& addLibrary(const char* name, const char* version, const char* license, const char* url = nullptr);
+  ESP32WebDash& addAttribution(const char* text, const char* url = nullptr);
 
   // Settings added after group() belong to it (shown as one section).
   ESP32WebDash& group(const char* title, const char* help = nullptr);
@@ -227,6 +238,10 @@ class ESP32WebDash {
   Setting* setting(const char* id);
   Value* value(const char* id);
 
+  // Opt-in, before begin(): adds NTP server and time zone settings (POSIX TZ string) and a "Last time sync"
+  // value, and starts SNTP after every WiFi connect. Without it WebDash does not touch the clock.
+  ESP32WebDash& enableTime(const char* server = "pool.ntp.org", const char* tz = "UTC0");
+
   // Starts WiFi, web server, push and worker tasks. Returns immediately.
   void begin();
   // No-op, kept for sketches that call it; all work runs in the library's own tasks.
@@ -253,6 +268,9 @@ class ESP32WebDash {
   friend class Lock;
 
   struct Group { String title, help, whenId, whenValue; };
+  struct Library { String name, version, license, url; };
+  struct Credit { String text, url; };
+  String checkUrl(const char* url);
 
   Setting& addSetting(SettingType t, const char* id, const char* label);
   void load(Setting& s);
@@ -287,18 +305,30 @@ class ESP32WebDash {
   bool authorized(AsyncWebServerRequest* req);
   void updateAuth();
   void otaRoutes();
+  void startTime();
+  void addTimeSettings();
 
   static void workerTask(void* arg);
   static void serviceTask(void* arg);
 
   String name_, firmware_ = "0.0.0", defSsid_, defPass_, logo_;
   Config cfg_;
+  String authorName_, authorUrl_, projectUrl_, projectLicense_;
+  std::vector<Library> libraries_;
+  std::vector<Credit> credits_;
+  String ns_ = "webdash";  // copy of cfg_.settingsNamespace, validated
+  bool nsReady_ = false;
   std::vector<Group> groups_;
   std::vector<std::unique_ptr<Setting>> settings_;
   std::vector<std::unique_ptr<Value>> values_;
   std::vector<std::unique_ptr<Action>> actions_;
   Setting *hostname_ = nullptr, *ssid_ = nullptr, *pass_ = nullptr;
   Setting *ipv6_ = nullptr;
+  Setting *ntpServer_ = nullptr, *tz_ = nullptr;
+  Value* timeSync_ = nullptr;
+  String defNtp_, defTz_;
+  bool timeOn_ = false;
+  const char* ntpHost_ = nullptr;  // SNTP keeps this pointer
   Setting *apFallback_ = nullptr, *apPass_ = nullptr, *authOn_ = nullptr, *authPass_ = nullptr;
   volatile bool anyDirty_ = false;
   bool started_ = false;
@@ -314,7 +344,9 @@ class ESP32WebDash {
   AsyncAuthenticationMiddleware* auth_ = nullptr;
   WebLog* weblog_ = nullptr;
   uint32_t logSent_ = 0;
-  volatile bool otaBusy_ = false;
+  // The upload that owns Update and otaError_, from its first chunk until it is answered or disconnects.
+  // Only touched from the AsyncTCP task.
+  AsyncWebServerRequest* otaReq_ = nullptr;
   String otaError_;
 
   void* mutex_ = nullptr;   // SemaphoreHandle_t

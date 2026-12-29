@@ -156,6 +156,8 @@ void ESP32WebDash::begin() {
   apPass_ = &addPassword("ap_pass", "Hotspot password").maxLength(64)
                  .help("At least 8 characters; empty = open hotspot.");
 
+  if (timeOn_) addTimeSettings();
+
   group("Security");
   authOn_ = &addBool("auth_on", "Require login")
                  .help("Protects the web UI and API. User name: admin.");
@@ -203,6 +205,7 @@ void ESP32WebDash::systemJson(JsonDocument& doc) const {
   doc["hostname"] = hostname();
   doc["firmware"] = firmware_;
   doc["webdash"] = ESP32WEBDASH_VERSION;
+  doc["exportSecrets"] = cfg_.exportSecrets;
   doc["chip"] = String(ESP.getChipModel()) + " rev" + String(ESP.getChipRevision());
   doc["mac"] = WiFi.macAddress();
   doc["ip"] = WiFi.localIP().toString();
@@ -297,7 +300,7 @@ void ESP32WebDash::routes() {
     doc["device"] = name_;
     doc["hostname"] = hostname();
     doc["firmware"] = firmware_;
-    settingsJson(doc["settings"].to<JsonObject>(), true);
+    settingsJson(doc["settings"].to<JsonObject>(), cfg_.exportSecrets);
     sendJson(req, doc);
   });
   srv.on("/api/settings/reset", HTTP_POST, [this](AsyncWebServerRequest* req) {

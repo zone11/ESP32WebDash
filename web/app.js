@@ -125,6 +125,7 @@ const PAGES = [
   { id: 'settings', label: 'Settings', render: pageSettings },
   { id: 'system', label: 'System', render: pageSystem },
   { id: 'log', label: 'Log', render: pageLog },
+  { id: 'about', label: 'About', render: pageAbout },
 ];
 
 function shell() {
@@ -286,15 +287,6 @@ function pageDashboard(view) {
       el('header', null, el('h2', null, g)),
       el('div', { class: 'actions' }, list.map(actionRow))));
   }
-
-  const info = el('dl', { class: 'kv' });
-  const sys = () => api.req('GET', '/api/system').then(setSys).then(s => info.replaceChildren(
-    ...[['Firmware', s.firmware], ['WebDash', s.webdash], ['IP', s.ip], ...ip6(s), ['WiFi', s.ssid + ' (' + s.rssi + ' dBm)'],
-        ['Uptime', fmtUptime(s.uptime)], ['Free heap', Math.round(s.heap / 1024) + ' KB']]
-      .flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)]))).catch(() => {});
-  sys();
-  const t = setInterval(sys, 10000); cleanup.push(() => clearInterval(t));
-  view.append(el('section', { class: 'card' }, el('header', null, el('h2', null, 'Status')), info));
 }
 
 function actionRow(a) {
@@ -442,7 +434,7 @@ const ip6 = s => (s.ipv6 || []).map((a, i) => [i ? '' : 'IPv6', a]);
 function pageSystem(view) {
   const info = el('dl', { class: 'kv' });
   api.req('GET', '/api/system').then(setSys).then(s => info.replaceChildren(
-    ...[['Device', s.name], ['Firmware', s.firmware], ['Chip', s.chip], ['MAC', s.mac], ['IP', s.ip], ...ip6(s),
+    ...[['Device', s.name], ['Firmware', s.firmware], ['WebDash', s.webdash], ['Chip', s.chip], ['MAC', s.mac], ['IP', s.ip], ...ip6(s),
         ['WiFi', s.ssid + ' (' + s.rssi + ' dBm)'], ['Uptime', fmtUptime(s.uptime)],
         ['Heap', Math.round(s.heap / 1024) + ' KB free'],
         ...(s.psramTotal > 0 ? [['PSRAM', Math.round(s.psram / 1024) + ' / ' + Math.round(s.psramTotal / 1024) + ' KB free']] : []),
@@ -494,7 +486,8 @@ function pageSystem(view) {
   view.append(
     el('section', { class: 'card' }, el('header', null, el('h2', null, 'Device')), info),
     el('section', { class: 'card' },
-      el('header', null, el('h2', null, 'Backup'), el('div', { class: 'help' }, 'Settings as a JSON file, for backups or rolling one configuration out to many devices. Passwords are included.')),
+      el('header', null, el('h2', null, 'Backup'), el('div', { class: 'help' }, 'Settings as a JSON file, for backups or rolling one configuration out to many devices. ' +
+        (S.sys && S.sys.exportSecrets === false ? 'Passwords are masked and must be entered again.' : 'Passwords are included.'))),
       el('div', { class: 'row' }, exportBtn, el('button', { onclick: () => fileIn.click() }, icon('upload'), el('span', null, 'Import')), fileIn)),
     el('section', { class: 'card' },
       el('header', null, el('h2', null, 'Update'), otaState), drop, el('div', { class: 'bar' }, prog), otaIn),
@@ -528,6 +521,26 @@ function pageLog(view) {
   requestAnimationFrame(() => con.scrollTop = con.scrollHeight);
 }
 
+// ---------- about ----------
+// Only http(s) links; the firmware refuses others too.
+const link = (text, url) => url && /^https?:\/\//i.test(url) ? el('a', { href: url, target: '_blank', rel: 'noreferrer' }, text) : text;
+const kvList = rows => el('dl', { class: 'kv' }, rows.flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v ?? '–')]));
+const card = (title, body) => el('section', { class: 'card' }, el('header', null, el('h2', null, title)), body);
+
+function pageAbout(view) {
+  const a = S.schema.about || {}, d = S.schema.device;
+  const project = [['Device', d.name], ['Firmware', d.firmware]];
+  if (a.author) project.push(['Author', link(a.author, a.authorUrl)]);
+  if (a.url) project.push(['Project', link(a.url.replace(/^https?:\/\//i, ''), a.url)]);
+  if (a.license) project.push(['License', a.license]);
+  view.append(card('Project', kvList(project)));
+  const libs = a.libraries || [], credits = a.attributions || [];
+  if (libs.length) view.append(card('Libraries',
+    kvList(libs.map(l => [link(l.name, l.url), [l.version, l.license].filter(Boolean).join(' · ')]))));
+  if (credits.length) view.append(card('Data and attributions',
+    el('div', { class: 'lines' }, credits.map(c => el('div', null, link(c.text, c.url))))));
+}
+
 // ---------- boot ----------
 function onMessage(m) {
   if (m.values) { Object.assign(S.values, m.values); S.valueListeners.forEach(f => f(m.values)); }
@@ -549,6 +562,8 @@ async function boot() {
   addEventListener('hashchange', route);
   route();
   api.connect(onMessage, setOnline);
+  // The device can enter or leave the setup hotspot without the WebSocket noticing; keep the banner current.
+  setInterval(() => api.req('GET', '/api/system').then(setSys).catch(() => {}), 10000);
 }
 window.WEBDASH = { el, icon, toast, api, state: S, pages: PAGES };
 document.addEventListener('DOMContentLoaded', boot);

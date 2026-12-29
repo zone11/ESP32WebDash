@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0
+
+- Security fix: with login on, firmware and filesystem uploads (`/api/ota/firmware`, `/api/ota/fs`) are refused
+  before anything is written. Before, the login was only checked after the whole upload, so an unauthenticated
+  upload could still install firmware or replace the UI.
+- Fix: a second upload started during an update no longer breaks the running one (it gets 409), and a client that
+  disconnects mid-upload no longer leaves updates locked until restart.
+- `Config::settingsNamespace` (default `webdash`): the NVS namespace for settings, 1–15 characters.
+- `Config::exportSecrets` (default `true`): with `false` the settings export masks passwords; importing such a
+  file keeps the device's passwords. The Backup text on the System page says which applies.
+- New **About** page (after Log): project (device, firmware, `ui.author()`, `ui.project()`), libraries
+  (WebDash and its dependencies with their compiled versions, plus `ui.addLibrary()`) and data attributions
+  (`ui.addAttribution()`). Only `http://` and `https://` links are accepted. In the schema under `about`.
+- `ui.enableTime(server, tz)`: opt-in NTP with settings for the server and time zone (dropdown of common zones
+  with daylight saving rules) and a "Last time sync" value.
+  SNTP starts without blocking after every WiFi connect.
+- The dashboard no longer has the Status card; the WebDash version moved to the System page. The setup-mode
+  banner is refreshed every 10 s on every page.
+
 ## 0.1.9
 
 - LEDs can blink: `setLed(on, color, dim, blink)`. The browser blinks the LED 500 ms on and 500 ms off and shows
